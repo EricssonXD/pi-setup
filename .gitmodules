@@ -1,0 +1,6 @@
+[submodule "advisor"]
+	path = advisor
+	url = https://github.com/EricssonXD/advisor.git
+[submodule "headroom"]
+	path = headroom
+	url = https://github.com/EricssonXD/headroom.git
