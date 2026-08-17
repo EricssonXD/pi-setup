@@ -1,0 +1,65 @@
+{
+  "mode": "autofix",
+  "scope": [
+    "extensions/azure-foundry.ts",
+    "test/azure-foundry.test.ts",
+    "package.json",
+    "README.md",
+    "docs/plans/2026-08-14-001-feat-azure-foundry-model-discovery-plan.md"
+  ],
+  "intent": "Discover Azure Foundry OpenAI v1 model deployments and expose them through Pi's native provider and /model flows without duplicating credentials, caching, or UI.",
+  "reviewers": [
+    "correctness",
+    "testing",
+    "maintainability",
+    "project-standards",
+    "agent-native",
+    "learnings",
+    "security",
+    "api-contract",
+    "reliability",
+    "adversarial",
+    "kieran-typescript"
+  ],
+  "applied_fixes": [
+    {
+      "severity": "P2",
+      "file": "extensions/azure-foundry.ts",
+      "title": "Validate the endpoint at the credential-bearing fetch sink",
+      "verification": "Added a direct invalid-host test proving fetch is not called."
+    },
+    {
+      "severity": "P3",
+      "file": "extensions/azure-foundry.ts",
+      "title": "Avoid shared mutable cost metadata between discovered models",
+      "verification": "Each generated model now receives its own cost object."
+    },
+    {
+      "severity": "P2",
+      "file": "test/azure-foundry.test.ts",
+      "title": "Cover malformed JSON at the external response boundary",
+      "verification": "Added malformed JSON coverage."
+    }
+  ],
+  "residual_actionable_work": [],
+  "advisory": [
+    {
+      "owner": "release",
+      "title": "Live Azure contract validation remains pending",
+      "reason": "AZURE_FOUNDRY_BASE_URL and AZURE_FOUNDRY_API_KEY are not configured in this environment; mocked integration coverage cannot prove Azure returns callable deployment IDs."
+    }
+  ],
+  "requirements": {
+    "R1": "met",
+    "R2": "met",
+    "R3": "met",
+    "R4": "met",
+    "R5": "met",
+    "R6": "met",
+    "R7": "met",
+    "U1": "met",
+    "U2": "met"
+  },
+  "tests": "node --test test/*.ts: 22 passed",
+  "verdict": "Ready to merge"
+}
