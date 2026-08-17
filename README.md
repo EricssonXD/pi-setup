@@ -86,11 +86,21 @@ export AZURE_FOUNDRY_API_KEY="<api-key>"
 pi
 ```
 
-Opening `/model` refreshes `GET /models`; returned IDs appear under `[azure-foundry]` and are used as deployment names for Chat Completions. Pi retains the last successful catalog for the same endpoint if a later refresh fails.
+Azure does not provide a supported deployment-list endpoint, so configure the deployment names you use in Pi’s global `~/.pi/agent/settings.json`:
+
+```json
+{
+  "azureFoundry": {
+    "models": ["gpt-4o-production", "o3-mini"]
+  }
+}
+```
+
+They appear under `[azure-foundry]` in `/model` and are used as Chat Completions deployment names. Run `/azure-foundry` to view the list and add or remove deployments interactively; it updates that settings file and reloads Pi.
 
 ### Model metadata
 
-The model-list response does not include capabilities, so discovered deployments default to text input, no declared reasoning, zero cost metadata, a 128K context window, and 16K maximum output. Override known deployments in `~/.pi/agent/models.json` when those placeholders are inaccurate:
+Configured deployments default to text input, no declared reasoning, zero cost metadata, a 128K context window, and 16K maximum output. Override known deployments in `~/.pi/agent/models.json` when those placeholders are inaccurate:
 
 ```json
 {
@@ -117,10 +127,7 @@ Only Chat Completions is configured. Deployments for embeddings, images, audio, 
 |---------|--------------|
 | Azure provider does not appear | Restart Pi after installation and verify `azure-foundry.ts` is listed under Extensions |
 | Invalid Azure Foundry base URL | Use HTTPS, an Azure Foundry host above, and exactly the `/openai/v1` path |
-| Model refresh returns 401/403 | API key is missing, invalid, or lacks access; update the environment or rerun `/login azure-foundry` |
-| Model refresh returns 404 | The configured URL is not the resource's OpenAI v1 endpoint |
-| Model refresh returns 429 | Azure rate-limited catalog discovery; retry `/model` later |
-| Empty model list | The endpoint returned no model IDs |
+| Azure provider has no models | Add deployment names with `/azure-foundry` or `azureFoundry.models` in settings.json |
 | Selected deployment returns unsupported-model errors | The deployment does not support Chat Completions or needs corrected `modelOverrides` metadata |
 
 Pi stores values entered through `/login` in `~/.pi/agent/auth.json`. The extension never logs the API key and rejects redirects and non-Azure endpoint hosts before sending credentials.
