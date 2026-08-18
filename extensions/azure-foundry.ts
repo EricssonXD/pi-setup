@@ -3,7 +3,9 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  azureOpenAIResponsesApi,
   createProvider,
+  getModel,
   openAICompletionsApi,
   type ApiKeyAuth,
   type Model,
@@ -18,19 +20,26 @@ const MAX_MODEL_ID_LENGTH = 256;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/u;
 const ALLOWED_HOST_SUFFIXES = [".openai.azure.com", ".services.ai.azure.com"];
 const SETTINGS_PATH = join(homedir(), ".pi", "agent", "settings.json");
+const MODELS_PATH = join(homedir(), ".pi", "agent", "models.json");
 
-// ponytail: deployment metadata stays user-managed until Azure exposes a usable catalog API.
+// ponytail: exact deployment names reuse Pi metadata; aliases stay user-managed via modelOverrides.
 const MODEL_DEFAULTS = {
-  reasoning: false,
+  reasoning: true,
   input: ["text"] as const,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 128_000,
   maxTokens: 16_384,
 };
 
-type Settings = Record<string, unknown> & {
+type JsonObject = Record<string, unknown>;
+type Settings = JsonObject & {
   azureFoundry?: { models?: unknown };
 };
+
+function asObject(value: unknown, message: string): JsonObject {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) return value as JsonObject;
+  throw new Error(message);
+}
 
 export function normalizeAzureFoundryBaseUrl(value: string): string {
   let url: URL;
@@ -57,19 +66,28 @@ export function isSafeModelId(id: unknown): id is string {
   return typeof id === "string" && id.length > 0 && id.length <= MAX_MODEL_ID_LENGTH && id.trim() === id && !CONTROL_CHARACTERS.test(id);
 }
 
-export function configuredAzureFoundryModels(ids: unknown, baseUrl?: string): Model<"openai-completions">[] {
+type AzureFoundryApi = "azure-openai-responses" | "openai-completions";
+
+export function configuredAzureFoundryModels(ids: unknown, baseUrl?: string): Model<AzureFoundryApi>[] {
   if (!Array.isArray(ids)) return [];
   const normalizedBaseUrl = baseUrl ? normalizeAzureFoundryBaseUrl(baseUrl) : "";
-  return [...new Set(ids.filter(isSafeModelId))].map((id) => ({
-    id,
-    name: id,
-    api: "openai-completions",
-    provider: AZURE_FOUNDRY_PROVIDER_ID,
-    baseUrl: normalizedBaseUrl,
-    ...MODEL_DEFAULTS,
-    input: [...MODEL_DEFAULTS.input],
-    cost: { ...MODEL_DEFAULTS.cost },
-  }));
+  return [...new Set(ids.filter(isSafeModelId))].map((id) => {
+    const known = getModel("azure-openai-responses", id) ?? getModel("openai", id);
+    return {
+      id,
+      name: known?.name ?? id,
+      api: known ? "azure-openai-responses" : "openai-completions",
+      provider: AZURE_FOUNDRY_PROVIDER_ID,
+      baseUrl: normalizedBaseUrl,
+      reasoning: known?.reasoning ?? MODEL_DEFAULTS.reasoning,
+      input: [...(known?.input ?? MODEL_DEFAULTS.input)],
+      cost: { ...(known?.cost ?? MODEL_DEFAULTS.cost) },
+      contextWindow: known?.contextWindow ?? MODEL_DEFAULTS.contextWindow,
+      maxTokens: known?.maxTokens ?? MODEL_DEFAULTS.maxTokens,
+      ...(known?.thinkingLevelMap && { thinkingLevelMap: { ...known.thinkingLevelMap } }),
+      ...(known?.compat && { compat: { ...known.compat } }),
+    };
+  });
 }
 
 function parseAzureFoundrySettings(value: unknown): Settings {
@@ -103,7 +121,48 @@ export async function writeAzureFoundryModels(models: string[], path = SETTINGS_
   await rename(temporaryPath, path);
 }
 
-export function createAzureFoundryProvider(configuredBaseUrl?: string, configuredModels: unknown = []): Provider<"openai-completions"> {
+async function readModelsConfig(path: string): Promise<JsonObject> {
+  try {
+    return asObject(JSON.parse(await readFile(path, "utf8")), "models.json must contain an object");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`Could not read ${path}: models.json must contain an object`);
+  }
+}
+
+export async function readAzureFoundryModelOverride(id: string, path = MODELS_PATH): Promise<JsonObject> {
+  const config = await readModelsConfig(path);
+  const providers = config.providers === undefined ? {} : asObject(config.providers, "models.json providers must contain an object");
+  const provider = providers[AZURE_FOUNDRY_PROVIDER_ID] === undefined ? {} : asObject(providers[AZURE_FOUNDRY_PROVIDER_ID], "azure-foundry provider config must contain an object");
+  const overrides = provider.modelOverrides === undefined ? {} : asObject(provider.modelOverrides, "azure-foundry modelOverrides must contain an object");
+  return overrides[id] === undefined ? {} : { ...asObject(overrides[id], `Override for ${id} must contain an object`) };
+}
+
+export async function writeAzureFoundryModelOverride(id: string, override: JsonObject, path = MODELS_PATH): Promise<void> {
+  if (!isSafeModelId(id)) throw new Error("Invalid Azure Foundry deployment name");
+  const config = await readModelsConfig(path);
+  const providers = config.providers === undefined ? {} : asObject(config.providers, "models.json providers must contain an object");
+  const provider = providers[AZURE_FOUNDRY_PROVIDER_ID] === undefined ? {} : asObject(providers[AZURE_FOUNDRY_PROVIDER_ID], "azure-foundry provider config must contain an object");
+  const overrides = provider.modelOverrides === undefined ? {} : asObject(provider.modelOverrides, "azure-foundry modelOverrides must contain an object");
+  const nextOverrides = { ...overrides };
+  if (Object.keys(override).length > 0) nextOverrides[id] = override;
+  else delete nextOverrides[id];
+
+  const nextProvider = { ...provider };
+  if (Object.keys(nextOverrides).length > 0) nextProvider.modelOverrides = nextOverrides;
+  else delete nextProvider.modelOverrides;
+  const nextProviders = { ...providers };
+  if (Object.keys(nextProvider).length > 0) nextProviders[AZURE_FOUNDRY_PROVIDER_ID] = nextProvider;
+  else delete nextProviders[AZURE_FOUNDRY_PROVIDER_ID];
+  config.providers = nextProviders;
+
+  await mkdir(dirname(path), { recursive: true });
+  const temporaryPath = `${path}.azure-foundry.tmp`;
+  await writeFile(temporaryPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  await rename(temporaryPath, path);
+}
+
+export function createAzureFoundryProvider(configuredBaseUrl?: string, configuredModels: unknown = []): Provider<AzureFoundryApi> {
   const initialBaseUrl = configuredBaseUrl === undefined ? undefined : normalizeAzureFoundryBaseUrl(configuredBaseUrl);
   const apiKeyAuth: ApiKeyAuth = {
     name: "Azure Foundry API key",
@@ -122,13 +181,16 @@ export function createAzureFoundryProvider(configuredBaseUrl?: string, configure
       return { auth: { apiKey: key, baseUrl }, env: { [AZURE_FOUNDRY_BASE_URL_ENV]: baseUrl }, source: credential ? "stored credential" : AZURE_FOUNDRY_API_KEY_ENV };
     },
   };
-  return createProvider<"openai-completions">({
+  return createProvider<AzureFoundryApi>({
     id: AZURE_FOUNDRY_PROVIDER_ID,
     name: "Azure Foundry",
     baseUrl: initialBaseUrl,
     auth: { apiKey: apiKeyAuth },
     models: configuredAzureFoundryModels(configuredModels, initialBaseUrl),
-    api: openAICompletionsApi(),
+    api: {
+      "azure-openai-responses": azureOpenAIResponsesApi(),
+      "openai-completions": openAICompletionsApi(),
+    },
   });
 }
 
@@ -138,14 +200,14 @@ export default function azureFoundryExtension(pi: ExtensionAPI): void {
     readSettingsFromDisk().azureFoundry?.models,
   ));
   pi.registerCommand("azure-foundry", {
-    description: "Add or remove Azure Foundry deployment names",
+    description: "Manage Azure Foundry deployments and model metadata",
     handler: async (_args, ctx) => {
       let models = (await readAzureFoundrySettings()).azureFoundry?.models;
       models = Array.isArray(models) ? models.filter(isSafeModelId) : [];
       while (true) {
         const add = "Add deployment";
         const done = "Done";
-        const choice = await ctx.ui.select("Azure Foundry deployments", [add, ...models.map((id) => `Remove: ${id}`), done]);
+        const choice = await ctx.ui.select("Azure Foundry deployments", [add, ...models, done]);
         if (!choice || choice === done) return;
         if (choice === add) {
           const id = await ctx.ui.input("Azure Foundry deployment name", "e.g. gpt-4o-production");
@@ -154,12 +216,59 @@ export default function azureFoundryExtension(pi: ExtensionAPI): void {
             ctx.ui.notify("Deployment names must be non-empty, trimmed, and at most 256 characters.", "error");
             continue;
           }
-          models = [...new Set([...models, id])];
-        } else {
-          models = models.filter((id) => choice !== `Remove: ${id}`);
+          await writeAzureFoundryModels([...new Set([...models, id])]);
+          ctx.ui.notify("Saved Azure Foundry deployment. Reloading…", "info");
+          await ctx.reload();
+          return;
         }
-        await writeAzureFoundryModels(models);
-        ctx.ui.notify("Saved Azure Foundry deployments. Reloading…", "info");
+
+        const configure = "Configure metadata";
+        const remove = "Remove deployment";
+        const action = await ctx.ui.select(choice, [configure, remove, "Back"]);
+        if (action === remove) {
+          await writeAzureFoundryModels(models.filter((id) => id !== choice));
+          ctx.ui.notify("Removed Azure Foundry deployment. Reloading…", "info");
+          await ctx.reload();
+          return;
+        }
+        if (action !== configure) continue;
+
+        const automatic = configuredAzureFoundryModels([choice])[0]!;
+        const override = await readAzureFoundryModelOverride(choice);
+        const has = (key: string) => Object.hasOwn(override, key);
+        const automaticImage = automatic.input.includes("image") ? "enabled" : "disabled";
+        const currentImage = has("input")
+          ? Array.isArray(override.input) && override.input.includes("image") ? "enabled" : "disabled"
+          : `automatic (${automaticImage})`;
+        const image = await ctx.ui.select("Image input", [`Keep current (${currentImage})`, `Automatic (${automaticImage})`, "Enabled", "Disabled"]);
+        if (!image) continue;
+        if (image.startsWith("Automatic")) delete override.input;
+        else if (!image.startsWith("Keep")) override.input = image === "Enabled" ? ["text", "image"] : ["text"];
+
+        const currentReasoning = has("reasoning") ? String(override.reasoning) : `automatic (${automatic.reasoning})`;
+        const reasoning = await ctx.ui.select("Reasoning", [`Keep current (${currentReasoning})`, `Automatic (${automatic.reasoning})`, "Enabled", "Disabled"]);
+        if (!reasoning) continue;
+        if (reasoning.startsWith("Automatic")) delete override.reasoning;
+        else if (!reasoning.startsWith("Keep")) override.reasoning = reasoning === "Enabled";
+
+        for (const [key, label] of [["contextWindow", "Context window"], ["maxTokens", "Maximum output tokens"]] as const) {
+          while (true) {
+            const value = await ctx.ui.input(`${label} (blank keeps current; "auto" resets)`, String(has(key) ? override[key] : automatic[key]));
+            if (!value) break;
+            if (value.toLowerCase() === "auto") {
+              delete override[key];
+              break;
+            }
+            if (/^\d+$/u.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0) {
+              override[key] = Number(value);
+              break;
+            }
+            ctx.ui.notify("Enter a positive whole number, or auto.", "error");
+          }
+        }
+        if (!await ctx.ui.confirm("Save model metadata?", choice)) continue;
+        await writeAzureFoundryModelOverride(choice, override);
+        ctx.ui.notify("Saved model metadata. Reloading…", "info");
         await ctx.reload();
         return;
       }

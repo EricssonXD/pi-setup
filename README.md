@@ -96,11 +96,11 @@ Azure does not provide a supported deployment-list endpoint, so configure the de
 }
 ```
 
-They appear under `[azure-foundry]` in `/model` and are used as Chat Completions deployment names. Run `/azure-foundry` to view the list and add or remove deployments interactively; it updates that settings file and reloads Pi.
+They appear under `[azure-foundry]` in `/model`. Exact matches from Pi's Azure/OpenAI catalog use Azure's Responses API; aliases and unknown deployment names use Chat Completions. Run `/azure-foundry` to add or remove deployments and configure image input, reasoning, context window, and maximum output interactively; it updates Pi's native settings and model overrides, then reloads Pi.
 
 ### Model metadata
 
-Configured deployments default to text input, no declared reasoning, zero cost metadata, a 128K context window, and 16K maximum output. Override known deployments in `~/.pi/agent/models.json` when those placeholders are inaccurate:
+Deployment names that exactly match a model in Pi's built-in Azure/OpenAI catalogs automatically reuse its name, reasoning, image input, pricing, context window, maximum output, and thinking-level metadata. Aliases and unknown deployment names fall back to text input with OpenAI-compatible reasoning enabled, zero cost metadata, a 128K context window, and 16K maximum output. `/azure-foundry` writes the common overrides below; edit `~/.pi/agent/models.json` directly only for advanced fields such as pricing, thinking levels, or compatibility:
 
 ```json
 {
@@ -119,7 +119,7 @@ Configured deployments default to text input, no declared reasoning, zero cost m
 }
 ```
 
-Only Chat Completions is configured. Deployments for embeddings, images, audio, or Responses-only models may appear in `/model` but will fail when selected.
+Only text-generation transports are configured. Deployments for embeddings, images, or audio may appear in `/model` but will fail when selected.
 
 ### Diagnostics
 
@@ -128,7 +128,7 @@ Only Chat Completions is configured. Deployments for embeddings, images, audio, 
 | Azure provider does not appear | Restart Pi after installation and verify `azure-foundry.ts` is listed under Extensions |
 | Invalid Azure Foundry base URL | Use HTTPS, an Azure Foundry host above, and exactly the `/openai/v1` path |
 | Azure provider has no models | Add deployment names with `/azure-foundry` or `azureFoundry.models` in settings.json |
-| Selected deployment returns unsupported-model errors | The deployment does not support Chat Completions or needs corrected `modelOverrides` metadata |
+| Selected deployment returns unsupported-model errors | The deployment name is an unrecognized alias using Chat Completions; set its `api` to `azure-openai-responses` in `modelOverrides` when it requires Responses |
 
 Pi stores values entered through `/login` in `~/.pi/agent/auth.json`. The extension never logs the API key and rejects redirects and non-Azure endpoint hosts before sending credentials.
 
