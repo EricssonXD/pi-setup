@@ -236,38 +236,65 @@ export default function azureFoundryExtension(pi: ExtensionAPI): void {
         const automatic = configuredAzureFoundryModels([choice])[0]!;
         const override = await readAzureFoundryModelOverride(choice);
         const has = (key: string) => Object.hasOwn(override, key);
-        const automaticImage = automatic.input.includes("image") ? "enabled" : "disabled";
-        const currentImage = has("input")
-          ? Array.isArray(override.input) && override.input.includes("image") ? "enabled" : "disabled"
-          : `automatic (${automaticImage})`;
-        const image = await ctx.ui.select("Image input", [`Keep current (${currentImage})`, `Automatic (${automaticImage})`, "Enabled", "Disabled"]);
-        if (!image) continue;
-        if (image.startsWith("Automatic")) delete override.input;
-        else if (!image.startsWith("Keep")) override.input = image === "Enabled" ? ["text", "image"] : ["text"];
+        const current = (key: string) => has(key) ? override[key] : `automatic (${String(automatic[key as keyof typeof automatic])})`;
+        const parameter = async (key: string, label: string, edit: () => Promise<void>) => {
+          const action = await ctx.ui.select(`${label}: ${String(current(key))}`, ["Modify", "Reset to automatic", "Back"]);
+          if (action === "Reset to automatic") delete override[key];
+          else if (action !== "Modify") return false;
+          else await edit();
+          await writeAzureFoundryModelOverride(choice, override);
+          return true;
+        };
 
-        const currentReasoning = has("reasoning") ? String(override.reasoning) : `automatic (${automatic.reasoning})`;
-        const reasoning = await ctx.ui.select("Reasoning", [`Keep current (${currentReasoning})`, `Automatic (${automatic.reasoning})`, "Enabled", "Disabled"]);
-        if (!reasoning) continue;
-        if (reasoning.startsWith("Automatic")) delete override.reasoning;
-        else if (!reasoning.startsWith("Keep")) override.reasoning = reasoning === "Enabled";
+        while (true) {
+          const action = await ctx.ui.select(`Metadata for ${choice}`, [
+            `Name: ${String(current("name"))}`,
+            `API: ${String(current("api"))}`,
+            `Input: ${Array.isArray(current("input")) ? (current("input") as string[]).join(", ") : String(current("input"))}`,
+            `Reasoning: ${String(current("reasoning"))}`,
+            `Context window: ${String(current("contextWindow"))}`,
+            `Maximum output: ${String(current("maxTokens"))}`,
+            "Reset all overrides",
+            "Back",
+          ]);
+          if (!action || action === "Back") break;
+          if (action === "Reset all overrides") {
+            for (const key of ["name", "api", "input", "reasoning", "contextWindow", "maxTokens"]) delete override[key];
+            await writeAzureFoundryModelOverride(choice, override);
+            continue;
+          }
 
-        for (const [key, label] of [["contextWindow", "Context window"], ["maxTokens", "Maximum output tokens"]] as const) {
-          while (true) {
-            const value = await ctx.ui.input(`${label} (blank keeps current; "auto" resets)`, String(has(key) ? override[key] : automatic[key]));
-            if (!value) break;
-            if (value.toLowerCase() === "auto") {
-              delete override[key];
-              break;
-            }
-            if (/^\d+$/u.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0) {
-              override[key] = Number(value);
-              break;
-            }
-            ctx.ui.notify("Enter a positive whole number, or auto.", "error");
+          const key = action.split(":", 1)[0];
+          if (key === "Name") await parameter("name", "Name", async () => {
+            const value = await ctx.ui.input("Model display name", String(current("name")));
+            if (value) override.name = value;
+          });
+          else if (key === "API") await parameter("api", "API", async () => {
+            const value = await ctx.ui.select("Transport API", ["azure-openai-responses", "openai-completions", "Back"]);
+            if (value !== "Back") override.api = value;
+          });
+          else if (key === "Input") await parameter("input", "Input", async () => {
+            const value = await ctx.ui.select("Image input", ["Text only", "Text and image", "Back"]);
+            if (value !== "Back") override.input = value === "Text and image" ? ["text", "image"] : ["text"];
+          });
+          else if (key === "Reasoning") await parameter("reasoning", "Reasoning", async () => {
+            const value = await ctx.ui.select("Reasoning", ["Enabled", "Disabled", "Back"]);
+            if (value !== "Back") override.reasoning = value === "Enabled";
+          });
+          else if (key === "Context window" || key === "Maximum output") {
+            const parameterKey = key === "Context window" ? "contextWindow" : "maxTokens";
+            await parameter(parameterKey, key, async () => {
+              while (true) {
+                const value = await ctx.ui.input(`${key} (positive whole number)`, String(current(parameterKey)));
+                if (/^\d+$/u.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0) {
+                  override[parameterKey] = Number(value);
+                  break;
+                }
+                ctx.ui.notify("Enter a positive whole number.", "error");
+              }
+            });
           }
         }
-        if (!await ctx.ui.confirm("Save model metadata?", choice)) continue;
-        await writeAzureFoundryModelOverride(choice, override);
         ctx.ui.notify("Saved model metadata. Reloading…", "info");
         await ctx.reload();
         return;
