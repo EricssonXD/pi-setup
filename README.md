@@ -60,77 +60,15 @@ Or permanently via package filter in settings (see rollback).
 | `HEADROOM_DISABLE` | — | Set to any value to disable the integration |
 | `HEADROOM_ENABLED` | `true` | Set to `false` to disable |
 
-## Azure Foundry model discovery
+## Azure Foundry
 
-The optional `azure-foundry` provider reads deployments from a Microsoft Foundry OpenAI v1 endpoint and adds them to Pi's native `/model` selector. It is always available through `/login azure-foundry`.
-
-Supported base URL forms:
-
-```text
-https://<resource>.openai.azure.com/openai/v1
-https://<resource>.services.ai.azure.com/openai/v1
-```
-
-Start Pi and let `/login` store both the base URL and API key:
-
-```text
-/login azure-foundry
-/model
-```
-
-Alternatively, provide both values through the environment:
+Azure Foundry is a separate Pi package:
 
 ```bash
-export AZURE_FOUNDRY_BASE_URL="https://<resource>.services.ai.azure.com/openai/v1"
-export AZURE_FOUNDRY_API_KEY="<api-key>"
-pi
+pi install git:github.com/EricssonXD/pi-azure-foundry
 ```
 
-Azure does not provide a supported deployment-list endpoint, so configure the deployment names you use in Pi’s global `~/.pi/agent/settings.json`:
-
-```json
-{
-  "azureFoundry": {
-    "models": ["gpt-4o-production", "o3-mini"]
-  }
-}
-```
-
-They appear under `[azure-foundry]` in `/model`. Exact matches from Pi's Azure/OpenAI catalog use Azure's Responses API; aliases and unknown deployment names use Chat Completions. Run `/azure-foundry` to add or remove deployments and configure image input, reasoning, context window, and maximum output interactively; it updates Pi's native settings and model overrides, then reloads Pi.
-
-### Model metadata
-
-Deployment names that exactly match a model in Pi's built-in Azure/OpenAI catalogs automatically reuse its name, reasoning, image input, pricing, context window, maximum output, and thinking-level metadata. Aliases and unknown deployment names fall back to text input with OpenAI-compatible reasoning enabled, zero cost metadata, a 128K context window, and 16K maximum output. `/azure-foundry` writes the common overrides below; edit `~/.pi/agent/models.json` directly only for advanced fields such as pricing, thinking levels, or compatibility:
-
-```json
-{
-  "providers": {
-    "azure-foundry": {
-      "modelOverrides": {
-        "<deployment-name>": {
-          "reasoning": true,
-          "input": ["text", "image"],
-          "contextWindow": 200000,
-          "maxTokens": 32000
-        }
-      }
-    }
-  }
-}
-```
-
-Only text-generation transports are configured. Deployments for embeddings, images, or audio may appear in `/model` but will fail when selected.
-
-### Diagnostics
-
-| Symptom | Likely cause |
-|---------|--------------|
-| Azure provider does not appear | Restart Pi after installation and verify `azure-foundry.ts` is listed under Extensions |
-| Invalid Azure Foundry base URL | Use HTTPS, an Azure Foundry host above, and exactly the `/openai/v1` path |
-| Azure provider has no models | Add deployment names with `/azure-foundry` or `azureFoundry.models` in settings.json |
-| Selected deployment returns unsupported-model errors | The deployment name is an unrecognized alias using Chat Completions; set its `api` to `azure-openai-responses` in `modelOverrides` when it requires Responses |
-
-Pi stores values entered through `/login` in `~/.pi/agent/auth.json`. The extension never logs the API key and rejects redirects and non-Azure endpoint hosts before sending credentials.
+See [pi-azure-foundry](https://github.com/EricssonXD/pi-azure-foundry) for setup and usage.
 
 ## Rollback
 
